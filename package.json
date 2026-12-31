@@ -1,6 +1,6 @@
 {
   "name": "mandong-studio",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "漫动 Studio —— 立绘动态漫 Web Coding 工作室：说出想法，Agent 写 Remotion 代码并渲染成片",
   "private": true,
   "main": "dist/electron/main.cjs",

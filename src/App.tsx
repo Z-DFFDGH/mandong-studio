@@ -1,6 +1,7 @@
 // 主界面：项目侧栏 + 对话/素材/配音/代码工作区 + 实时预览
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {api, HealthInfo, Project} from './api';
+import appIcon from './assets/app-icon.png';
 import {Chat, ChatEntry} from './components/Chat';
 import {Preview} from './components/Preview';
 import {Assets} from './components/Assets';
@@ -58,6 +59,9 @@ const App: React.FC = () => {
 	const [deleting, setDeleting] = useState<Project | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const toastSeq = useRef(0);
+	// 页签滑动指示器：测量当前页签的位置与宽度
+	const tabsRef = useRef<HTMLDivElement>(null);
+	const [indicator, setIndicator] = useState({x: 0, w: 0});
 
 	const current = projects.find((p) => p.id === currentId) ?? null;
 	const entries = currentId ? entriesByProject[currentId] ?? [] : [];
@@ -204,6 +208,21 @@ const App: React.FC = () => {
 		setRefreshKey((k) => k + 1);
 	};
 
+	// 页签指示器跟随当前页签
+	const measureTab = useCallback(() => {
+		const el = tabsRef.current?.querySelector<HTMLButtonElement>('.tab.active');
+		if (!el) return;
+		setIndicator({x: el.offsetLeft, w: el.offsetWidth});
+	}, []);
+	useEffect(() => {
+		const raf = requestAnimationFrame(measureTab);
+		window.addEventListener('resize', measureTab);
+		return () => {
+			cancelAnimationFrame(raf);
+			window.removeEventListener('resize', measureTab);
+		};
+	}, [measureTab, tab, currentId]);
+
 	const refreshPreview = () => setRefreshKey((k) => k + 1);
 
 	const voiceOk = !!health?.voiceStudio?.ok;
@@ -216,11 +235,19 @@ const App: React.FC = () => {
 
 	return (
 		<div className="app">
+			{/* ============ 极光背景 ============ */}
+			<div className="aurora" aria-hidden>
+				<span className="aurora-blob b1" />
+				<span className="aurora-blob b2" />
+				<span className="aurora-blob b3" />
+				<span className="aurora-grid" />
+			</div>
+
 			{/* ============ 侧栏 ============ */}
 			<aside className="sidebar">
 				<div className="brand">
 					<div className="brand-mark">
-						<IconSparkles size={20} strokeWidth={1.9} />
+						<img src={appIcon} alt="漫动 Studio" draggable={false} />
 					</div>
 					<div>
 						<div className="brand-title">漫动 Studio</div>
@@ -358,7 +385,17 @@ const App: React.FC = () => {
 									{current.imageCount} 个素材 · {current.hasVideo ? '已有成片' : '未渲染'}
 								</div>
 							</div>
-							<nav className="tabs">
+							<nav
+								className="tabs"
+								ref={tabsRef}
+								style={
+									{
+										'--ind-x': `${indicator.x}px`,
+										'--ind-w': `${indicator.w}px`,
+									} as React.CSSProperties
+								}
+							>
+								<span className="tabs-indicator" />
 								{TABS.map((t) => (
 									<button
 										key={t.key}

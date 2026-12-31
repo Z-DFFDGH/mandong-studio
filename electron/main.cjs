@@ -44,13 +44,16 @@ if (!gotLock) {
 }
 
 const createWindow = async () => {
+	// 应用图标（开发与安装版都在 app/build/icon.png）
+	const iconPath = path.join(__dirname, '..', '..', 'build', 'icon.png');
 	mainWindow = new BrowserWindow({
 		width: 1440,
 		height: 920,
 		minWidth: 1100,
 		minHeight: 700,
 		title: '漫动 Studio',
-		backgroundColor: '#0f1116',
+		backgroundColor: '#0b0714',
+		icon: fs.existsSync(iconPath) ? iconPath : undefined,
 		autoHideMenuBar: true,
 		webPreferences: {
 			preload: path.join(__dirname, 'preload.cjs'),
