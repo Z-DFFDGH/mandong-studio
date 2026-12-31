@@ -1,0 +1,9 @@
+{
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "leadIn": 0.6,
+  "gap": 0.35,
+  "tail": 1.2,
+  "lines": []
+}

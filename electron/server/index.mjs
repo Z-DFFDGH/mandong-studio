@@ -1,0 +1,930 @@
+// 本地后端服务：项目 CRUD、素材上传、Agent 流式对话、渲染、配音代理
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {createRequire} from 'node:module';
+
+const require = createRequire(import.meta.url);
+const express = require('express');
+const cors = require('cors');
+const multer = require('multer');
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// —— 工具链（复用 mj 的能力，保证 Agent 和软件行为一致）——
+// appRoot 要兼容两种运行位置：源码目录 electron/server 与构建后 dist/electron/server
+const findAppRoot = () => {
+	let dir = __dirname;
+	for (let i = 0; i < 8; i++) {
+		if (fs.existsSync(path.join(dir, 'tools', 'mj.mjs'))) return dir;
+		const parent = path.dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return path.resolve(__dirname, '..', '..');
+};
+const appRoot = findAppRoot();
+const toolsDir = path.join(appRoot, 'tools');
+const libDir = path.join(toolsDir, 'lib');
+const load = async (name) => await import(pathToFileURL(path.join(libDir, name)).href);
+
+const appNodeModules = path.join(appRoot, 'node_modules');
+const templatesDir = path.join(appRoot, 'templates');
+
+const mkdirp = (p) => fs.mkdirSync(p, {recursive: true});
+
+/** 数据目录：优先环境变量；其次 Electron userData；否则用户主目录/漫动Studio */
+export const resolveDataDir = (userDataDir) => {
+	if (process.env.MANDONG_DATA_DIR) return path.resolve(process.env.MANDONG_DATA_DIR);
+	if (userDataDir) return path.resolve(userDataDir);
+	return path.join(os.homedir(), '漫动Studio');
+};
+
+export const startServer = async ({userDataDir, port = 0} = {}) => {
+	const dataDir = resolveDataDir(userDataDir);
+	const projectsDir = path.join(dataDir, 'projects');
+	mkdirp(projectsDir);
+
+	const [
+		{createProject, linkNodeModules},
+		{analyzeProject, buildContactSheet},
+		{buildManifest, readVoiceConfig},
+		{typecheck},
+		{compilePreview},
+		renderMod,
+		voiceMod,
+		{findCodex, codexAvailable, runAgent, stopAgent, isAgentRunning},
+		voiceStudioMod,
+		settingsMod,
+	] = await Promise.all([
+		load('scaffold.mjs'),
+		load('analyze.mjs'),
+		load('manifest.mjs'),
+		load('typecheck.mjs'),
+		load('compile.mjs'),
+		load('render.mjs'),
+		load('voice.mjs'),
+		import('./agent.mjs'),
+		import('./voiceStudio.mjs'),
+		import('./settings.mjs'),
+	]);
+
+	const app = express();
+	app.use(cors());
+	app.use(express.json({limit: '50mb'}));
+
+	const server = http.createServer(app);
+
+	// —— 工具函数 ——
+	const readJson = (file, fallback = null) => {
+		try {
+			return JSON.parse(fs.readFileSync(file, 'utf8'));
+		} catch {
+			return fallback;
+		}
+	};
+	const writeJson = (file, data) => {
+		mkdirp(path.dirname(file));
+		fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+	};
+	const rel = (base, file) => path.relative(base, file).split(path.sep).join('/');
+
+	// 应用设置：启动时读取并同步到环境变量（配音服务地址等）
+	let appSettings = settingsMod.loadSettings(dataDir);
+	settingsMod.applyVoiceEnv(appSettings);
+	const pkgInfo = readJson(path.join(appRoot, 'package.json'), {}) ?? {};
+	const appVersion = String(pkgInfo.version ?? '0.0.0');
+	const projectPath = (id) => {
+		// 安全：id 只能是简单目录名
+		if (!/^[\w-]+$/.test(id)) throw new Error('非法工程 id');
+		return path.join(projectsDir, id);
+	};
+	const projectMeta = (dir) => readJson(path.join(dir, 'project.json'), {}) ?? {};
+	const listProjects = () => {
+		if (!fs.existsSync(projectsDir)) return [];
+		return fs
+			.readdirSync(projectsDir, {withFileTypes: true})
+			.filter((d) => d.isDirectory())
+			.map((d) => {
+				const dir = path.join(projectsDir, d.name);
+				const meta = projectMeta(dir);
+				const assets = readJson(path.join(dir, '.mandong', 'assets.json'), {}) ?? {};
+				const imgCount = Object.keys(assets).length;
+				return {
+					id: d.name,
+					name: meta.name ?? d.name,
+					createdAt: meta.createdAt ?? 0,
+					imageCount: imgCount,
+					hasVideo: fs.existsSync(path.join(dir, 'out', 'video.mp4')),
+				};
+			})
+			.sort((a, b) => b.createdAt - a.createdAt);
+	};
+
+	// ================= 项目 =================
+	app.get('/api/projects', (_req, res) => {
+		res.json({projects: listProjects()});
+	});
+
+	app.post('/api/projects', (req, res) => {
+		try {
+			const name = (req.body?.name || '未命名工程').slice(0, 60);
+			const id = `p${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
+			const dir = projectPath(id);
+			createProject(dir, {id, name, mjPath: path.join(toolsDir, 'mj.mjs')});
+			try {
+				linkNodeModules(dataDir);
+			} catch (e) {
+				console.warn('[mandong] 建立 node_modules 联接失败（不影响使用）:', e?.message ?? e);
+			}
+			res.json({project: {id, name, ...projectMeta(dir)}});
+		} catch (e) {
+			res.status(500).json({error: String(e?.message ?? e)});
+		}
+	});
+
+	app.get('/api/projects/:id', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const meta = projectMeta(dir);
+			const cfg = readVoiceConfig(dir);
+			res.json({project: {id: req.params.id, ...meta}, voiceConfig: cfg});
+		} catch (e) {
+			res.status(404).json({error: String(e.message)});
+		}
+	});
+
+	app.delete('/api/projects/:id', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			fs.rmSync(dir, {recursive: true, force: true});
+			res.json({ok: true});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.put('/api/projects/:id/rename', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const meta = projectMeta(dir);
+			meta.name = (req.body?.name || meta.name).slice(0, 60);
+			writeJson(path.join(dir, 'project.json'), meta);
+			res.json({ok: true, name: meta.name});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// ================= 素材 =================
+	const upload = multer({storage: multer.memoryStorage(), limits: {fileSize: 200 * 1024 * 1024}});
+
+	app.get('/api/projects/:id/assets', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const assets = await analyzeProject(dir);
+			res.json({assets});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.post('/api/projects/:id/assets', upload.array('files', 40), async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const category = (req.body?.category || 'auto').slice(0, 20);
+			const results = [];
+			for (const f of req.files ?? []) {
+				// 分类：bg/char/sfx/bgm/voice/prop，auto 按扩展名判断
+				const ext = path.extname(f.originalname).toLowerCase();
+				const isImage = /\.(png|jpg|jpeg|webp|gif)$/.test(ext);
+				const isAudio = /\.(mp3|wav|ogg|m4a|aac|flac)$/.test(ext);
+				let cat = category;
+				if (cat === 'auto') {
+					if (isImage) cat = 'bg';
+					else if (isAudio) cat = 'bgm';
+					else cat = 'prop';
+				} else if ((cat === 'bg' || cat === 'char' || cat === 'prop') && isAudio) {
+					// 图片分类里拖进了音频：自动归到音效，避免存错目录
+					cat = 'sfx';
+				} else if ((cat === 'bgm' || cat === 'sfx' || cat === 'voice') && isImage) {
+					cat = 'bg';
+				}
+				const targetDir = path.join(dir, 'public', cat);
+				mkdirp(targetDir);
+				const safeName = path.basename(f.originalname).replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
+				const target = path.join(targetDir, safeName);
+				fs.writeFileSync(target, f.buffer);
+				results.push({name: safeName, category: cat, size: f.size, rel: `public/${cat}/${safeName}`});
+			}
+			// 重新分析素材
+			const assets = await analyzeProject(dir, {force: true});
+			res.json({uploaded: results, assets});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.delete('/api/projects/:id/assets/:category/:name', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const {category, name} = req.params;
+			if (!/^[\w.-]+$/.test(category) || !/^[\w.\-\u4e00-\u9fa5]+$/.test(name)) {
+				return res.status(400).json({error: '非法文件名'});
+			}
+			const target = path.join(dir, 'public', category, name);
+			if (!target.startsWith(path.join(dir, 'public'))) {
+				return res.status(400).json({error: '越界'});
+			}
+			fs.rmSync(target, {force: true});
+			const assets = await analyzeProject(dir, {force: true});
+			res.json({ok: true, assets});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// 素材静态访问（给界面预览缩略图）
+	app.get('/api/projects/:id/file/*', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const relPath = req.params[0] || '';
+			const file = path.join(dir, 'public', relPath);
+			if (!file.startsWith(path.join(dir, 'public'))) return res.status(400).end();
+			if (!fs.existsSync(file)) return res.status(404).end();
+			res.sendFile(file);
+		} catch (e) {
+			res.status(500).end();
+		}
+	});
+
+	// 素材联系表（Agent 看图用）
+	app.post('/api/projects/:id/contact-sheet', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const assets = await analyzeProject(dir);
+			const outFile = path.join(dir, '.mandong', 'contact-sheet.png');
+			const sheet = await buildContactSheet(dir, assets, outFile);
+			if (!sheet) return res.json({sheet: null, empty: true});
+			res.json({sheet: rel(dir, sheet)});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// ================= 台词与配音 =================
+	app.get('/api/projects/:id/voice', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const cfg = readVoiceConfig(dir);
+			const {manifest, missing} = buildManifest(dir, {write: false});
+			const [vs, profiles] = await Promise.all([voiceMod.health(), voiceMod.listProfiles()]);
+			res.json({config: cfg, manifest, missing, voiceStudio: vs, profiles});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.put('/api/projects/:id/voice', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const cfg = req.body ?? {};
+			writeJson(path.join(dir, 'voice.json'), cfg);
+			const {manifest, missing} = buildManifest(dir);
+			res.json({config: readVoiceConfig(dir), manifest, missing});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.post('/api/projects/:id/tts', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const force = !!req.body?.force;
+			const only = req.body?.line;
+			const vs = await voiceMod.health();
+			if (!vs.ok) {
+				return res.status(503).json({error: '配音引擎未就绪，请点击「启动配音引擎」稍等片刻再试。'});
+			}
+			const cfg = readVoiceConfig(dir);
+			const targets = cfg.lines.filter((l) => !only || l.id === only);
+			const results = [];
+			for (const line of targets) {
+				const voice = line.voice ?? cfg.characters?.[line.character]?.voice ?? 'default';
+				const speed = line.speed ?? cfg.characters?.[line.character]?.speed ?? 1;
+				try {
+					const r = await voiceMod.synthLine(dir, {id: line.id, text: line.text, voice, speed, instruct: line.instruct, language: line.language, seed: line.seed}, {force});
+					results.push({id: line.id, durationSec: r.durationSec, cached: r.cached});
+				} catch (err) {
+					results.push({id: line.id, error: String(err?.message ?? err)});
+				}
+			}
+			const {manifest, missing} = buildManifest(dir);
+			res.json({results, manifest, missing});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// 试听单句（不落盘）
+	app.post('/api/tts/preview', async (req, res) => {
+		try {
+			const {text, voice, speed} = req.body ?? {};
+			if (!text) return res.status(400).json({error: '缺少 text'});
+			const r = await voiceMod.synth({text, voice: voice ?? 'default', speed: speed ?? 1});
+			res.set('Content-Type', 'audio/wav');
+			res.send(r.buffer);
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// ================= 代码 =================
+	app.get('/api/projects/:id/code', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const read = (p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '');
+			res.json({
+				main: read(path.join(dir, 'src', 'Main.tsx')),
+				root: read(path.join(dir, 'src', 'Root.tsx')),
+				index: read(path.join(dir, 'src', 'index.tsx')),
+				voice: read(path.join(dir, 'voice.json')),
+				scenes: listScenes(dir),
+			});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	const listScenes = (dir) => {
+		const scenesDir = path.join(dir, 'src', 'scenes');
+		if (!fs.existsSync(scenesDir)) return [];
+		return fs
+			.readdirSync(scenesDir)
+			.filter((f) => f.endsWith('.tsx'))
+			.map((f) => ({name: f, content: fs.readFileSync(path.join(scenesDir, f), 'utf8')}));
+	};
+
+	app.put('/api/projects/:id/code', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const {file, content} = req.body ?? {};
+			// 只允许改白名单文件
+			const allowed = ['src/Main.tsx', 'src/Root.tsx', 'src/index.tsx', 'voice.json'];
+			if (!file || !allowed.includes(file)) {
+				return res.status(400).json({error: '不允许修改该文件'});
+			}
+			const target = path.join(dir, file);
+			mkdirp(path.dirname(target));
+			fs.writeFileSync(target, content, 'utf8');
+			// voice.json 变更要重建时间轴
+			if (file === 'voice.json') {
+				buildManifest(dir);
+			}
+			const check = typecheck(dir);
+			res.json({ok: true, check});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.put('/api/projects/:id/code/scene', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const {name, content} = req.body ?? {};
+			if (!name || !/^[\w-]+\.tsx$/.test(name)) {
+				return res.status(400).json({error: '非法场景文件名'});
+			}
+			const target = path.join(dir, 'src', 'scenes', name);
+			mkdirp(path.dirname(target));
+			fs.writeFileSync(target, content ?? '', 'utf8');
+			const check = typecheck(dir);
+			res.json({ok: true, check});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.delete('/api/projects/:id/code/scene/:name', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const {name} = req.params;
+			if (!/^[\w-]+\.tsx$/.test(name)) return res.status(400).json({error: '非法文件名'});
+			fs.rmSync(path.join(dir, 'src', 'scenes', name), {force: true});
+			res.json({ok: true});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// ================= 检查 / 预览编译 =================
+	app.post('/api/projects/:id/check', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			res.json(typecheck(dir));
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.post('/api/projects/:id/compile', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const outFile = path.join(dir, '.mandong', 'preview.js');
+			const r = await compilePreview(dir, outFile);
+			res.json({ok: true, outFile: rel(dir, r.outFile), bytes: r.bytes, warnings: r.warnings});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// 预览模块：返回编译后的 ESM，供 @remotion/player 加载
+	app.get('/api/projects/:id/preview.js', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const outFile = path.join(dir, '.mandong', 'preview.js');
+			if (!fs.existsSync(outFile)) {
+				await compilePreview(dir, outFile);
+			}
+			res.set('Content-Type', 'application/javascript');
+			res.send(fs.readFileSync(outFile, 'utf8'));
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// ================= 渲染 =================
+	app.get('/api/projects/:id/render/info', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const {manifest, config} = buildManifest(dir, {write: false});
+			res.json({
+				width: config.width,
+				height: config.height,
+				fps: manifest.fps,
+				totalFrames: manifest.totalFrames,
+				durationSec: Number((manifest.totalFrames / manifest.fps).toFixed(2)),
+			});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	// 渲染状态（内存中记录，供进度轮询）
+	const renderJobs = new Map();
+
+	app.post('/api/projects/:id/render', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const outFile = path.join(dir, 'out', 'video.mp4');
+			const scale = Number(req.body?.scale ?? 1);
+			const jobId = `${req.params.id}-${Date.now()}`;
+			renderJobs.set(jobId, {status: 'running', pct: 0, startedAt: Date.now()});
+
+			res.json({jobId});
+
+			// 异步渲染
+			(async () => {
+				try {
+					const r = await renderMod.renderVideo(dir, {
+						out: outFile,
+						scale,
+						onProgress: (p) => {
+							const job = renderJobs.get(jobId);
+							if (job) job.pct = p.pct;
+						},
+					});
+					renderJobs.set(jobId, {status: 'done', pct: 100, ...r});
+				} catch (e) {
+					renderJobs.set(jobId, {status: 'error', error: String(e?.message ?? e)});
+				}
+			})();
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.get('/api/render/:jobId', (req, res) => {
+		const job = renderJobs.get(req.params.jobId);
+		if (!job) return res.status(404).json({error: '任务不存在'});
+		res.json(job);
+	});
+
+	app.get('/api/projects/:id/video', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const file = path.join(dir, 'out', 'video.mp4');
+			if (!fs.existsSync(file)) return res.status(404).json({error: '还没有成片'});
+			res.sendFile(file);
+		} catch (e) {
+			res.status(500).end();
+		}
+	});
+
+	// ================= 抽帧自检 =================
+	app.post('/api/projects/:id/sheet', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const n = Number(req.body?.n ?? 8);
+			const r = await renderMod.renderSheet(dir, {n});
+			res.json({outFile: rel(dir, r.outFile), frames: r.frames});
+		} catch (e) {
+			res.status(500).json({error: String(e.message)});
+		}
+	});
+
+	app.get('/api/projects/:id/sheet.jpg', async (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			const file = path.join(dir, '.mandong', 'shots', 'sheet.jpg');
+			if (!fs.existsSync(file)) return res.status(404).end();
+			res.sendFile(file);
+		} catch {
+			res.status(500).end();
+		}
+	});
+
+	// ================= Agent 流式对话 =================
+	app.get('/api/agent/status', async (_req, res) => {
+		const eff = settingsMod.resolveAgentConfig(appSettings);
+		const available = await codexAvailable(eff.codexBin);
+		const bin = findCodex(eff.codexBin);
+		const [vs] = await Promise.all([voiceMod.health()]);
+		res.json({available, bin, source: eff.source, baseUrl: eff.baseUrl, model: eff.model, voiceStudio: vs});
+	});
+
+	// —— 对话历史（按工程落盘到 .mandong/chat.json，重开软件后还能看到） ——
+	const chatFile = (dir) => path.join(dir, '.mandong', 'chat.json');
+	const loadChat = (dir) => {
+		const list = readJson(chatFile(dir), []);
+		return (Array.isArray(list) ? list : []).map((e) =>
+			e && e.role === 'tool' && e.status === 'running' ? {...e, status: 'done'} : e,
+		);
+	};
+	const saveChat = (dir, list) => {
+		try {
+			writeJson(chatFile(dir), list.slice(-300));
+		} catch {
+			/* ignore */
+		}
+	};
+
+	app.get('/api/projects/:id/chat', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			res.json({entries: loadChat(dir)});
+		} catch (e) {
+			res.status(500).json({error: String(e?.message ?? e)});
+		}
+	});
+
+	app.post('/api/projects/:id/agent/stop', (req, res) => {
+		try {
+			const dir = projectPath(req.params.id);
+			res.json({ok: stopAgent(dir)});
+		} catch (e) {
+			res.status(500).json({error: String(e?.message ?? e)});
+		}
+	});
+
+	app.post('/api/projects/:id/agent', async (req, res) => {
+		let heartbeat = null;
+		let history = null;
+		let dir = null;
+		const saveNow = () => {
+			if (dir && history) saveChat(dir, history);
+		};
+		try {
+			dir = projectPath(req.params.id);
+			const {message, images = []} = req.body ?? {};
+			if (!message) return res.status(400).json({error: '缺少 message'});
+			if (isAgentRunning(dir)) {
+				return res.status(409).json({error: '这个工程的 Agent 还在运行，请等它完成或先点「停止」'});
+			}
+
+			// SSE 流式响应
+			res.set({
+				'Content-Type': 'text/event-stream; charset=utf-8',
+				'Cache-Control': 'no-cache',
+				Connection: 'keep-alive',
+				'X-Accel-Buffering': 'no',
+			});
+			res.flushHeaders?.();
+			const send = (evt) => res.write(`data: ${JSON.stringify(evt)}\n\n`);
+			// 心跳：长时间工具执行时保持连接不断开
+			heartbeat = setInterval(() => {
+				try {
+					res.write(': ping\n\n');
+				} catch {
+					/* ignore */
+				}
+			}, 15000);
+
+			// 组装完整提示词：工程上下文 + 用户消息
+			const prompt = buildAgentPrompt(dir, message);
+
+			history = loadChat(dir);
+			history.push({id: `u${Date.now().toString(36)}`, role: 'user', content: message});
+			saveNow();
+
+			send({type: 'start'});
+			await runAgent({
+				cwd: dir,
+				prompt,
+				images,
+				agentConfig: settingsMod.resolveAgentConfig(appSettings),
+				onEvent: (evt) => {
+					send(evt);
+					if (evt.type === 'text' && evt.text) {
+						history.push({id: `a${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`, role: 'assistant', content: evt.text});
+					} else if (evt.type === 'tool' && evt.command) {
+						history.push({
+							id: `t${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`,
+							role: 'tool',
+							content: evt.command,
+							status: evt.done ? (evt.ok === false ? 'fail' : 'done') : 'running',
+							commandId: evt.id,
+						});
+					} else if (evt.type === 'tool_done') {
+						const hit = [...history].reverse().find((h) => h.role === 'tool' && h.commandId && h.commandId === evt.id);
+						if (hit) hit.status = evt.ok ? 'done' : 'fail';
+					} else if (evt.type === 'error') {
+						history.push({id: `e${Date.now().toString(36)}`, role: 'error', content: evt.message ?? '出错'});
+					}
+					saveNow();
+				},
+			});
+			saveNow();
+			send({type: 'end'});
+			res.end();
+		} catch (e) {
+			try {
+				res.write(`data: ${JSON.stringify({type: 'error', message: String(e.message)})}\n\n`);
+				res.end();
+			} catch {
+				/* ignore */
+			}
+		} finally {
+			if (heartbeat) clearInterval(heartbeat);
+			saveNow();
+		}
+	});
+
+	const buildAgentPrompt = (dir, message) => {
+		// 让 Agent 知道自己在哪个工程、有什么素材、约定是什么
+		const meta = projectMeta(dir);
+		const cfg = readVoiceConfig(dir);
+		const assets = readJson(path.join(dir, '.mandong', 'assets.json'), {}) ?? {};
+		const assetList = Object.keys(assets).slice(0, 60).join(', ') || '（还没有素材）';
+		const mjPath = path.join(toolsDir, 'mj.mjs');
+		return [
+			`你是「漫动 Studio」的视频制作 Agent。你在工程「${meta.name ?? '未命名'}」里工作。`,
+			`当前可用素材：${assetList}`,
+			`视频规格：${cfg.width ?? 1920}x${cfg.height ?? 1080} @ ${cfg.fps ?? 30}fps。`,
+			`请严格遵守工程里的 AGENTS.md 工作规范（已放在工程根目录，请先读它）。`,
+			`工作流程：mj info 看素材 → 写 voice.json 台词 → mj tts 配音 → 写 src/Main.tsx → mj check → mj sheet 抽帧自检 → 简要汇报。`,
+			`mj 命令等价于：node "${mjPath}" --project "${dir}" <子命令>`,
+			`配音引擎已由软件托管（VoiceStudio，${(process.env.VOICESTUDIO_URL || 'http://127.0.0.1:3900').replace(/\/$/, '')}），直接执行 mj tts 即可，无需手动启动。`,
+			``,
+			`—— 用户需求 ——`,
+			message,
+		].join('\n');
+	};
+
+	// ================= 配音引擎（内置托管 VoiceStudio 内核） =================
+	app.get('/api/voice/status', async (_req, res) => {
+		const [h, vs] = await Promise.all([voiceStudioMod.voiceHealth(), voiceMod.health()]);
+		res.json({
+			...h,
+			ok: h.ok || vs.ok,
+			exe: voiceStudioMod.findVoiceStudioExe(),
+			runtime: voiceStudioMod.findRuntimeProject()?.project ?? null,
+			managed: voiceStudioMod.managedInfo(),
+		});
+	});
+
+	app.post('/api/voice/start', async (_req, res) => {
+		try {
+			const r = await voiceStudioMod.ensureVoiceEngine();
+			res.json(r);
+		} catch (e) {
+			res.status(500).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
+	// ================= 环境自检 =================
+	app.get('/api/health', async (_req, res) => {
+		const effAgent = settingsMod.resolveAgentConfig(appSettings);
+		const [vs, agent] = await Promise.all([voiceMod.health(), codexAvailable(effAgent.codexBin)]);
+		res.json({
+			ok: true,
+			version: appVersion,
+			dataDir,
+			voiceStudio: {...vs, exe: voiceStudioMod.findVoiceStudioExe()},
+			agent: {
+				available: agent,
+				bin: findCodex(effAgent.codexBin),
+				source: effAgent.source,
+				baseUrl: effAgent.baseUrl,
+				model: effAgent.model,
+			},
+			remotion: fs.existsSync(path.join(appNodeModules, 'remotion')),
+			sdk: fs.existsSync(path.join(appNodeModules, '@mandong', 'sdk')),
+		});
+	});
+
+	// ================= 应用设置（AI Agent 的 API / 配音引擎） =================
+	const settingsPayload = () => ({...settingsMod.settingsView(dataDir), version: appVersion});
+
+	app.get('/api/settings', (_req, res) => {
+		try {
+			res.json(settingsPayload());
+		} catch (e) {
+			res.status(500).json({error: String(e?.message ?? e)});
+		}
+	});
+
+	app.put('/api/settings', (req, res) => {
+		try {
+			const body = req.body ?? {};
+			const patch = {agent: {}, voice: {}};
+			const a = body.agent ?? {};
+			if (typeof a.mode === 'string' && ['inherit', 'custom'].includes(a.mode)) patch.agent.mode = a.mode;
+			for (const k of ['provider', 'baseUrl', 'model', 'wireApi', 'reasoningEffort', 'codexBin']) {
+				if (typeof a[k] === 'string') patch.agent[k] = a[k];
+			}
+			if (typeof a.apiKey === 'string' && a.apiKey.trim()) patch.agent.apiKey = a.apiKey.trim();
+			if (a.clearApiKey === true) patch.agent.apiKey = '';
+
+			const v = body.voice ?? {};
+			for (const k of ['url', 'runtimePath', 'exePath']) {
+				if (typeof v[k] === 'string') patch.voice[k] = v[k];
+			}
+			if (typeof v.apiKey === 'string' && v.apiKey.trim()) patch.voice.apiKey = v.apiKey.trim();
+			if (v.clearApiKey === true) patch.voice.apiKey = '';
+			if (typeof v.autoStart === 'boolean') patch.voice.autoStart = v.autoStart;
+
+			appSettings = settingsMod.saveSettings(dataDir, patch);
+			settingsMod.applyVoiceEnv(appSettings);
+			res.json(settingsPayload());
+		} catch (e) {
+			res.status(500).json({error: String(e?.message ?? e)});
+		}
+	});
+
+	// 测试 Agent 的 API 是否能连通
+	app.post('/api/settings/agent/test', async (req, res) => {
+		try {
+			const b = req.body ?? {};
+			const eff = settingsMod.resolveAgentConfig(appSettings);
+			const baseUrl = typeof b.baseUrl === 'string' && b.baseUrl.trim() ? b.baseUrl.trim() : eff.baseUrl;
+			const apiKey = typeof b.apiKey === 'string' && b.apiKey.trim() ? b.apiKey.trim() : appSettings.agent.apiKey || eff.apiKey;
+			res.json(await settingsMod.testAgentConnection({baseUrl, apiKey}));
+		} catch (e) {
+			res.status(500).json({ok: false, message: String(e?.message ?? e)});
+		}
+	});
+
+	// —— 配音引擎的 VoiceStudio 原生设置（代理到本机配音服务） ——
+	const voiceRequest = async (p, {method = 'GET', body} = {}) => {
+		const base = (process.env.VOICESTUDIO_URL || 'http://127.0.0.1:3900').replace(/\/$/, '');
+		const headers = {'Content-Type': 'application/json'};
+		if (process.env.VOICESTUDIO_API_KEY) headers.Authorization = `Bearer ${process.env.VOICESTUDIO_API_KEY}`;
+		const r = await fetch(base + p, {
+			method,
+			headers,
+			body: body === undefined ? undefined : JSON.stringify(body),
+			signal: AbortSignal.timeout(10000),
+		});
+		const text = await r.text();
+		let json = null;
+		try {
+			json = JSON.parse(text);
+		} catch {
+			/* ignore */
+		}
+		if (!r.ok) {
+			const detail = json?.detail ?? json?.error ?? text.slice(0, 160);
+			throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+		}
+		return json ?? {};
+	};
+
+	app.get('/api/voice/settings', async (_req, res) => {
+		try {
+			const h = await voiceStudioMod.voiceHealth();
+			if (!h.ok) return res.json({ok: false, error: h.error || '配音引擎未就绪'});
+			const safe = async (p) => {
+				try {
+					return await voiceRequest(p);
+				} catch {
+					return null;
+				}
+			};
+			const [profile, device, mirror, token, modelsDir, history, engines] = await Promise.all([
+				safe('/api/settings/performance-profile'),
+				safe('/api/settings/compute-device'),
+				safe('/api/settings/hf-mirror'),
+				safe('/api/settings/hf-token/state'),
+				safe('/api/settings/storage/models-dir'),
+				safe('/api/settings/history-retention'),
+				safe('/engines/tts'),
+			]);
+			res.json({
+				ok: true,
+				profile,
+				device,
+				mirror,
+				token,
+				modelsDir,
+				history,
+				engines: engines
+					? {
+						active: engines.active,
+						activeModel: engines.active_model,
+						backends: (engines.backends ?? []).map((b) => ({
+							id: b.id,
+							displayName: b.display_name,
+							available: b.available,
+							supportsCloning: b.supports_cloning,
+						})),
+					}
+					: null,
+			});
+		} catch (e) {
+			res.status(500).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
+	app.put('/api/voice/settings', async (req, res) => {
+		try {
+			const b = req.body ?? {};
+			const out = {};
+			if (typeof b.profile === 'string' && b.profile) {
+				out.profile = await voiceRequest('/api/settings/performance-profile', {method: 'PUT', body: {tier: b.profile}});
+			}
+			if (typeof b.device === 'string' && b.device) {
+				out.device = await voiceRequest('/api/settings/compute-device', {method: 'PUT', body: {value: b.device}});
+			}
+			if (b.mirror && typeof b.mirror === 'object') {
+				out.mirror = await voiceRequest('/api/settings/hf-mirror', {
+					method: 'PUT',
+					body: {mode: b.mirror.mode === 'auto' ? 'auto' : 'manual', url: String(b.mirror.url ?? '')},
+				});
+			}
+			if (typeof b.hfToken === 'string' && b.hfToken.trim()) {
+				out.token = await voiceRequest('/api/settings/hf-token', {method: 'POST', body: {token: b.hfToken.trim()}});
+			}
+			if (b.clearHfToken === true) {
+				out.token = await voiceRequest('/api/settings/hf-token', {method: 'DELETE'});
+			}
+			if (b.historyRetention !== undefined && b.historyRetention !== null && b.historyRetention !== '') {
+				out.history = await voiceRequest('/api/settings/history-retention', {
+					method: 'PUT',
+					body: {cap: Number(b.historyRetention)},
+				});
+			}
+			res.json({ok: true, ...out});
+		} catch (e) {
+			res.status(400).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
+	// 重启由本软件托管的配音引擎（改完计算设备等设置后使用）
+	app.post('/api/voice/restart', async (_req, res) => {
+		try {
+			voiceStudioMod.stopManagedEngine();
+			await new Promise((r) => setTimeout(r, 1500));
+			const r = await voiceStudioMod.ensureVoiceEngine();
+			res.json(r);
+		} catch (e) {
+			res.status(500).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
+	// —— 启动 ——
+	await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+	const actualPort = server.address().port;
+
+	// 软件启动后自动在后台拉起配音引擎（无需用户单独打开 VoiceStudio）；可在设置里关闭
+	if (appSettings.voice.autoStart !== false) {
+		voiceStudioMod
+			.ensureVoiceEngine()
+			.then((r) => {
+				if (r.ok) console.log(`[mandong] 配音引擎已就绪 ${r.url}${r.launched ? '（本次自动启动）' : ''}`);
+				else console.warn(`[mandong] 配音引擎未就绪：${r.error}`);
+			})
+			.catch(() => {});
+	}
+
+	return {
+		server,
+		port: actualPort,
+		dataDir,
+		appRoot,
+		appNodeModules,
+		stopVoice: () => voiceStudioMod.stopManagedEngine(),
+	};
+};
