@@ -1,0 +1,112 @@
+{
+  "name": "mandong-studio",
+  "version": "0.5.0",
+  "description": "漫动 Studio —— 立绘动态漫 Web Coding 工作室：说出想法，Agent 写 Remotion 代码并渲染成片",
+  "private": true,
+  "main": "dist/electron/main.cjs",
+  "author": "mandong",
+  "license": "MIT",
+  "scripts": {
+    "postinstall": "node scripts/build-sdk.mjs",
+    "build:sdk": "node scripts/build-sdk.mjs",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build:renderer": "vite build",
+    "build": "npm run build:sdk && npm run build:electron && npm run build:renderer",
+    "dev": "npm run build:sdk && node scripts/build-electron.mjs --watch & vite",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --win --x64",
+    "dist:dir": "npm run build && electron-builder --win --x64 --dir"
+  },
+  "dependencies": {
+    "@codemirror/lang-javascript": "^6.2.2",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/state": "^6.4.1",
+    "@codemirror/theme-one-dark": "^6.1.2",
+    "@codemirror/view": "^6.35.0",
+    "@remotion/bundler": "4.0.553",
+    "@remotion/player": "4.0.553",
+    "@remotion/renderer": "4.0.553",
+    "codemirror": "^6.0.1",
+    "cors": "^2.8.5",
+    "esbuild": "^0.24.0",
+    "express": "^4.21.2",
+    "lucide-react": "^0.460.0",
+    "multer": "^1.4.5-lts.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.553",
+    "sharp": "^0.33.5",
+    "typescript": "^5.6.3"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.9.0",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "com.mandong.studio",
+    "productName": "漫动Studio",
+    "directories": {
+      "output": "release"
+    },
+    "asar": false,
+    "npmRebuild": false,
+    "files": [
+      "dist/**/*",
+      "templates/**/*",
+      "tools/**/*",
+      "build/icon.png",
+      "package.json",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/@mandong",
+        "to": "app/node_modules/@mandong"
+      },
+      {
+        "from": "node_modules/typescript",
+        "to": "app/node_modules/typescript"
+      },
+      {
+        "from": "node_modules/remotion",
+        "to": "app/node_modules/remotion"
+      },
+      {
+        "from": "node_modules/@remotion",
+        "to": "app/node_modules/@remotion"
+      },
+      {
+        "from": "node_modules/@types",
+        "to": "app/node_modules/@types"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MandongStudio-${version}-setup.${ext}",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "漫动Studio",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
