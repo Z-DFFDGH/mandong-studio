@@ -67,12 +67,22 @@ export const findVoiceStudioExe = (extraDirs = []) => {
 	return null;
 };
 
+// 当前数据目录（由 startServer 注入）：用于优先查找漫动自己复制出来的独立运行时
+let dataDirRef = null;
+export const setVoiceDataDir = (dir) => {
+	dataDirRef = dir || null;
+};
+
 /** 找 VoiceStudio 的运行时工程目录（Python 虚拟环境 + 后端源码） */
 export const findRuntimeProject = () => {
 	const home = os.homedir();
 	const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
 	const candidates = [
 		process.env.VOICESTUDIO_RUNTIME,
+		// 漫动自己数据目录里的独立运行时（复制后完全脱离 VoiceStudio）
+		dataDirRef ? path.join(dataDirRef, 'runtime', 'voicestudio', 'project') : null,
+		path.join(appData, 'mandong-studio', 'runtime', 'voicestudio', 'project'),
+		// 回退：VoiceStudio 自带的运行时
 		path.join(appData, 'VoiceStudio', 'runtime', 'project'),
 		path.join(home, 'AppData', 'Roaming', 'VoiceStudio', 'runtime', 'project'),
 		path.join(home, 'Library', 'Application Support', 'VoiceStudio', 'runtime', 'project'),

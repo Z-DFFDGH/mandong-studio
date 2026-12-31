@@ -41,6 +41,7 @@ export const listProfiles = async () => {
 			language: p.language,
 			kind: p.kind,
 			refText: p.ref_text,
+			audioUrl: p.audio_url ? baseUrl() + p.audio_url : undefined,
 		}));
 	} catch {
 		return [];

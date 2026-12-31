@@ -95,6 +95,18 @@ export const api = {
 		if (!r.ok) throw new Error(`voice start ${r.status}`);
 		return r.json();
 	},
+	/** 上传原音频，克隆音色（复刻音色） */
+	async cloneVoice(input: {name: string; file: File; refText?: string}) {
+		const base = await getServerBase();
+		const fd = new FormData();
+		fd.append('name', input.name);
+		fd.append('refText', input.refText ?? '');
+		fd.append('audio', input.file);
+		const r = await fetch(`${base}/api/voice/clone`, {method: 'POST', body: fd});
+		const j = await r.json().catch(() => ({}));
+		if (!r.ok) throw new Error(j.error || `克隆失败 ${r.status}`);
+		return j;
+	},
 	/** 环境健康检查 */
 	async health() {
 		const base = await getServerBase();
@@ -142,6 +154,9 @@ export interface VoiceProfile {
 	id: string;
 	name: string;
 	language?: string;
+	kind?: string;
+	refText?: string;
+	audioUrl?: string;
 }
 
 export interface VoiceLine {

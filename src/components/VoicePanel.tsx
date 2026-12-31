@@ -2,8 +2,10 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {api, getServerBase, VoiceConfig, VoiceLine, VoiceProfile} from '../api';
 import {
+	IconAlert,
 	IconDownload,
 	IconFilm,
+	IconInfo,
 	IconLoader,
 	IconMic,
 	IconPlay,
@@ -127,7 +129,17 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 	const [playing, setPlaying] = useState<string | null>(null);
 	const [showVideo, setShowVideo] = useState(false);
 	const [videoSrc, setVideoSrc] = useState('');
+	// 克隆音色
+	const [cloneOpen, setCloneOpen] = useState(false);
+	const [cloneName, setCloneName] = useState('');
+	const [cloneFile, setCloneFile] = useState<File | null>(null);
+	const [cloneRefText, setCloneRefText] = useState('');
+	const [cloneBusy, setCloneBusy] = useState(false);
+	const [cloneError, setCloneError] = useState('');
+	const [previewing, setPreviewing] = useState<string | null>(null);
+	const [confirmDel, setConfirmDel] = useState<string | null>(null);
 	const audioRef = useRef<HTMLAudioElement | null>(null);
+	const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 	const logRef = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
@@ -135,6 +147,7 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 		load();
 		return () => {
 			audioRef.current?.pause();
+			previewAudioRef.current?.pause();
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [projectId, refreshKey]);
@@ -251,6 +264,89 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 		const nextLines = config.lines.map((l) => (l.character === name ? {...l, character: ''} : l));
 		await saveConfig({...config, characters: chars, lines: nextLines});
 		onToast?.(`已删除角色「${name}」`, 'ok');
+	};
+
+	// —— 克隆音色（上传原音频复刻音色） ——
+	const openClone = () => {
+		setCloneError('');
+		setCloneOpen(true);
+	};
+
+	const closeClone = () => {
+		if (cloneBusy) return;
+		previewAudioRef.current?.pause();
+		setPreviewing(null);
+		setCloneOpen(false);
+	};
+
+	const submitClone = async () => {
+		if (!cloneFile) {
+			setCloneError('请先选择一段原音频');
+			return;
+		}
+		if (!cloneName.trim()) {
+			setCloneError('请给这个音色起个名字');
+			return;
+		}
+		if (!cloneRefText.trim()) {
+			setCloneError('请填写「参考文本」：原音频里逐字说的那句话，引擎需要它来对齐音色。');
+			return;
+		}
+		setCloneBusy(true);
+		setCloneError('');
+		try {
+			const r = await api.cloneVoice({name: cloneName.trim(), file: cloneFile, refText: cloneRefText.trim()});
+			setCloneOpen(false);
+			setCloneName('');
+			setCloneFile(null);
+			setCloneRefText('');
+			await load();
+			onToast?.(`音色「${r?.profile?.name ?? cloneName.trim()}」已克隆，可在角色里选用`, 'ok');
+		} catch (e: any) {
+			setCloneError(String(e?.message ?? e));
+		} finally {
+			setCloneBusy(false);
+		}
+	};
+
+	const previewProfile = (p: VoiceProfile) => {
+		if (!p.audioUrl) return;
+		if (previewing === p.id) {
+			previewAudioRef.current?.pause();
+			setPreviewing(null);
+			return;
+		}
+		previewAudioRef.current?.pause();
+		const a = new Audio(p.audioUrl);
+		previewAudioRef.current = a;
+		a.onended = () => setPreviewing(null);
+		a.onerror = () => {
+			setPreviewing(null);
+			onToast?.('试听失败：找不到参考音频', 'error');
+		};
+		setPreviewing(p.id);
+		a.play().catch(() => setPreviewing(null));
+	};
+
+	const deleteProfile = async (p: VoiceProfile) => {
+		if (confirmDel !== p.id) {
+			setConfirmDel(p.id);
+			setTimeout(() => setConfirmDel((cur) => (cur === p.id ? null : cur)), 3000);
+			return;
+		}
+		setConfirmDel(null);
+		try {
+			await api.del(`/api/voice/profiles/${encodeURIComponent(p.id)}`);
+			await load();
+			onToast?.(`已删除音色「${p.name || p.id}」`, 'ok');
+		} catch (e: any) {
+			onToast?.('删除失败：' + (e?.message ?? e), 'error');
+		}
+	};
+
+	const formatSize = (bytes: number) => {
+		if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+		return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 	};
 
 	const doTts = async (lineId?: string) => {
@@ -406,6 +502,19 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 						{characterNames.length} 个角色 · 每个角色可单独选音色，台词里再指定是谁说的
 					</span>
 					<span style={{flex: 1}} />
+					<button
+						className="btn sm"
+						onClick={openClone}
+						disabled={!voiceOk}
+						title={
+							voiceOk
+								? '上传一段原音频，复刻出这个人的音色'
+								: '配音引擎就绪后即可克隆音色'
+						}
+					>
+						<IconMic size={13} />
+						克隆音色
+					</button>
 					<button className="btn sm" onClick={addCharacter} disabled={!config} title="添加一个新角色">
 						<IconPlus size={13} />
 						添加角色
@@ -605,6 +714,140 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 					</div>
 				)}
 			</div>
+
+			{/* 克隆音色弹窗 */}
+			{cloneOpen && (
+				<div
+					className="modal-mask"
+					onMouseDown={(e) => {
+						if (e.target === e.currentTarget) closeClone();
+					}}
+				>
+					<div className="modal clone-modal">
+						<h3>克隆音色</h3>
+						<p className="hint">
+							上传一段原音频（你自己或已获授权的真人声音），引擎会复刻这个音色；之后在角色里选用它，这个角色说的话就是原音频的声音。
+						</p>
+						<div className="clone-fields">
+							<label className="clone-field">
+								<span>音色名称</span>
+								<input
+									className="input"
+									value={cloneName}
+									placeholder="例如：女主 · 小雨"
+									maxLength={40}
+									onChange={(e) => setCloneName(e.target.value)}
+								/>
+							</label>
+							<div className="clone-field">
+								<span>原音频</span>
+								<label className={`clone-drop${cloneFile ? ' has-file' : ''}`}>
+									<input
+										type="file"
+										accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg"
+										onChange={(e) => {
+											const f = e.target.files?.[0] ?? null;
+											setCloneFile(f);
+											if (f && !cloneName.trim()) setCloneName(f.name.replace(/\.[^.]+$/, '').slice(0, 40));
+										}}
+									/>
+									{cloneFile ? (
+										<>
+											<IconVolume size={14} />
+											<span className="clone-file-name">{cloneFile.name}</span>
+											<span className="clone-file-size">{formatSize(cloneFile.size)}</span>
+											<span className="clone-file-change">重新选择</span>
+										</>
+									) : (
+										<>
+											<IconMic size={14} />
+											<span>点击选择音频文件</span>
+											<span className="clone-file-size">wav / mp3 / m4a / flac / ogg</span>
+										</>
+									)}
+								</label>
+							</div>
+							<label className="clone-field">
+								<span>参考文本（必填）</span>
+								<textarea
+									className="input"
+									rows={2}
+									value={cloneRefText}
+									placeholder="原音频里逐字说的那句话（必填，必须和音频内容一致）"
+									onChange={(e) => setCloneRefText(e.target.value)}
+								/>
+							</label>
+							<div className="clone-tips">
+								<IconInfo size={13} />
+								<span>
+									建议 5–15 秒、单人说话、无背景音乐和噪音；参考文本要按音频内容逐字填写（标点可忽略）。克隆大约需要几秒到几十秒。
+								</span>
+							</div>
+							{cloneError && (
+								<div className="clone-error">
+									<IconAlert size={13} />
+									<span>{cloneError}</span>
+								</div>
+							)}
+							{cloneBusy && (
+								<div className="clone-busy">
+									<IconLoader size={13} />
+									<span>正在分析音频并创建音色，请稍等…</span>
+								</div>
+							)}
+						</div>
+						<div className="modal-actions">
+							<button className="btn ghost" onClick={closeClone} disabled={cloneBusy}>
+								取消
+							</button>
+							<button
+								className="btn primary"
+								onClick={submitClone}
+								disabled={cloneBusy || !cloneFile || !cloneName.trim() || !cloneRefText.trim()}
+							>
+								{cloneBusy ? '克隆中…' : '开始克隆'}
+							</button>
+						</div>
+
+						{profiles.length > 0 && (
+							<div className="clone-list">
+								<div className="clone-list-title">已有音色（{profiles.length}）</div>
+								<div className="clone-list-body">
+									{profiles.map((p) => (
+										<div key={p.id} className="clone-item">
+											<span className={`kind-badge${p.kind === 'clone' ? ' clone' : ''}`}>
+												{p.kind === 'clone' ? '克隆' : p.kind === 'design' ? '设计' : '音色'}
+											</span>
+											<span className="clone-item-name" title={p.name || p.id}>
+												{p.name || p.id}
+											</span>
+											<span style={{flex: 1}} />
+											{p.audioUrl && (
+												<button
+													className="mini-btn"
+													onClick={() => previewProfile(p)}
+													title="试听参考音频"
+												>
+													{previewing === p.id ? <IconVolume size={12} /> : <IconPlay size={11} />}
+													{previewing === p.id ? '停止' : '试听'}
+												</button>
+											)}
+											<button
+												className={`mini-btn${confirmDel === p.id ? ' danger' : ''}`}
+												onClick={() => deleteProfile(p)}
+												title={confirmDel === p.id ? '再点一次确认删除' : '删除这个音色'}
+											>
+												<IconTrash size={12} />
+												{confirmDel === p.id ? '确认删除？' : ''}
+											</button>
+										</div>
+									))}
+								</div>
+							</div>
+						)}
+					</div>
+				</div>
+			)}
 
 			{/* 成片播放弹窗 */}
 			{showVideo && (

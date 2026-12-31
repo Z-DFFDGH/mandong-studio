@@ -2193,3 +2193,183 @@ select.input {
 	line-height: 1.7;
 	color: var(--text-3);
 }
+
+/* ============ 克隆音色弹窗 ============ */
+.clone-modal {
+	width: 520px;
+	max-height: calc(100vh - 80px);
+	overflow-y: auto;
+}
+.clone-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.clone-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.clone-field > span {
+	font-size: 11.5px;
+	color: var(--text-2);
+	font-weight: 550;
+}
+.clone-field textarea.input {
+	height: auto;
+	padding: 10px 12px;
+	resize: vertical;
+	line-height: 1.5;
+	font-family: inherit;
+}
+.clone-drop {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 46px;
+	padding: 0 12px;
+	border-radius: 12px;
+	border: 1px dashed var(--line-2);
+	background: var(--bg-2);
+	color: var(--text-2);
+	font-size: 12.5px;
+	cursor: pointer;
+	transition: border-color 0.15s, background 0.15s;
+	overflow: hidden;
+}
+.clone-drop:hover {
+	border-color: rgba(123, 108, 255, 0.7);
+	background: var(--bg-3);
+}
+.clone-drop.has-file {
+	border-style: solid;
+	border-color: rgba(61, 220, 151, 0.5);
+	color: var(--text);
+}
+.clone-drop input[type='file'] {
+	position: absolute;
+	inset: 0;
+	opacity: 0;
+	cursor: pointer;
+	width: 100%;
+	height: 100%;
+}
+.clone-file-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 550;
+}
+.clone-file-size {
+	font-size: 11px;
+	color: var(--text-3);
+	white-space: nowrap;
+}
+.clone-file-change {
+	font-size: 11px;
+	color: #a99fff;
+	white-space: nowrap;
+}
+.clone-tips {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	padding: 9px 11px;
+	border-radius: 10px;
+	background: var(--bg-2);
+	border: 1px solid var(--line);
+	font-size: 11.5px;
+	color: var(--text-3);
+	line-height: 1.6;
+}
+.clone-tips svg {
+	flex-shrink: 0;
+	margin-top: 2px;
+}
+.clone-error {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	padding: 9px 11px;
+	border-radius: 10px;
+	background: rgba(255, 95, 109, 0.12);
+	border: 1px solid rgba(255, 95, 109, 0.4);
+	font-size: 12px;
+	color: #ffb3ba;
+	line-height: 1.55;
+	word-break: break-word;
+}
+.clone-busy {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 12px;
+	color: var(--text-2);
+}
+.clone-busy svg {
+	animation: spin 0.9s linear infinite;
+}
+.clone-list {
+	margin-top: 18px;
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+}
+.clone-list-title {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text-2);
+	margin-bottom: 8px;
+}
+.clone-list-body {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-height: 180px;
+	overflow-y: auto;
+}
+.clone-item {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 7px 9px;
+	border-radius: 10px;
+	background: var(--bg-2);
+	border: 1px solid var(--line);
+}
+.kind-badge {
+	font-size: 10px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	border: 1px solid var(--line-2);
+	background: var(--bg-3);
+	color: var(--text-3);
+	white-space: nowrap;
+}
+.kind-badge.clone {
+	border-color: rgba(123, 108, 255, 0.5);
+	background: rgba(123, 108, 255, 0.14);
+	color: #c3bbff;
+}
+.clone-item-name {
+	font-size: 12.5px;
+	color: var(--text);
+	font-weight: 550;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 220px;
+}
+.mini-btn.danger {
+	color: #ff8b96;
+	border-color: rgba(255, 95, 109, 0.45);
+	background: rgba(255, 95, 109, 0.1);
+}
+.set-hint-line {
+	margin-top: 6px;
+	font-size: 11.5px;
+	color: var(--text-3);
+	line-height: 1.55;
+}

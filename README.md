@@ -9,7 +9,7 @@
 - **对话式创作**：在「对话」里描述想要的画面，Agent 会读工程规范、看素材分析结果、写台词与场景代码，并自己抽帧自检；过程以工具记录（如「mj sheet · 抽帧自检」）实时展示，可随时停止。
 - **实时预览**：右侧 16:9 舞台由 Remotion Player 实时渲染，改代码或 Agent 完成后自动刷新。
 - **素材管理**：拖拽上传背景图、透明底立绘、道具、音效、BGM，自动分析尺寸、透明通道、主体位置，供 Agent 编排使用。
-- **配音 · 渲染**：内置托管开源配音引擎 [VoiceStudio](https://github.com/debpalash/VoiceStudio)（无窗口、随软件启动），支持多角色、每角色独立音色、单句试听与重配；台词时长自动驱动时间轴；一键渲染 MP4 并播放成片。
+- **配音 · 渲染**：内置托管开源配音引擎 [VoiceStudio](https://github.com/debpalash/VoiceStudio)（无窗口、随软件启动），支持多角色、每角色独立音色、**上传原音频克隆音色（复刻音色）**、单句试听与重配；台词时长自动驱动时间轴；一键渲染 MP4 并播放成片。
 - **代码模式**：内置 CodeMirror 编辑器，可直接改 `src/Main.tsx`、`src/Root.tsx`、`voice.json`，保存时自动类型检查并刷新预览。
 - **设置**：统一管理 AI Agent 的模型 / API、配音引擎连接与 VoiceStudio 原版设置（性能档位、计算设备、模型下载源等），以及开源软件声明。
 - **动效 SDK（@mandong/sdk）**：`Stage` / `Camera` / `Shot` / `Backdrop` / `Sprite`（走路、入场、待机呼吸）/ `Subtitle` / `Bubble` / `Title` / `Fx` / `VoiceTrack` / `Bgm` / `Sfx`，全部用 React 组件描述。
@@ -21,7 +21,7 @@
 | Windows 10/11 x64 | 安装包面向 Windows 打包 |
 | [Codex CLI](https://github.com/openai/codex) | Agent 的执行内核。软件默认会查找 `~/.codex/.sandbox-bin/codex.exe` 或 PATH 里的 `codex`，也可在设置里指定路径 |
 | 模型 API | 默认沿用 `~/.codex/config.toml` 的配置（例如 DeepSeek），也可以在软件「设置 → AI Agent」里单独指定 Base URL / API Key / 模型 |
-| [VoiceStudio](https://github.com/debpalash/VoiceStudio) | 配音引擎。软件会自动查找 `%APPDATA%\VoiceStudio\runtime\project` 并启动其 Python 后端（无窗口）；找不到时回退到 `VoiceStudio.exe` |
+| [VoiceStudio](https://github.com/debpalash/VoiceStudio) | 配音引擎。软件会自动查找 `%APPDATA%\VoiceStudio\runtime\project` 并启动其 Python 后端（无窗口）；找不到时回退到 `VoiceStudio.exe`。可在「设置 → 配音引擎 → 配音运行环境」一键把运行环境复制到漫动自己的数据目录，之后卸载 VoiceStudio 也不影响配音 |
 | Chrome 或 Edge | 渲染成片时使用本机浏览器，不需要额外下载 |
 
 ## 快速开始
@@ -57,6 +57,7 @@ npm run dist
    - 「使用自定义 API」：只对漫动 Studio 生效，不改动 `~/.codex`。提供 DeepSeek / OpenAI / 自定义预设，可填 Base URL、模型、API Key、推理强度、接口协议，并支持「测试连接」与拉取可用模型。
    - 配置保存在数据目录的 `settings.json`，API Key 只存在本机。
 2. **配音引擎 · VoiceStudio**
+   - 运行环境：显示当前用的是 VoiceStudio 的运行环境还是漫动自己的独立副本，可一键「复制到漫动目录（独立运行）」（约 9.5 GB，只读复制，不改动 VoiceStudio），复制完成后卸载或删除 VoiceStudio 都不影响配音。复制时会自动把虚拟环境的 Python 启动器换成不写死路径的 CPython 启动器（旧副本在软件启动时也会自动修复），并校验解释器确实解析到漫动自己的目录；配音模型缓存与音色数据位于 `%LOCALAPPDATA%\OmniVoice`、`%APPDATA%\OmniVoice`，同样不在 VoiceStudio 目录下。
    - 连接设置：服务地址（默认 `http://127.0.0.1:3900`）、可选 API Key、是否随软件自动启动、VoiceStudio 运行目录 / exe 路径（留空自动查找）。
    - VoiceStudio 设置：性能档位（fast / balanced / quality / max）、计算设备（auto / cuda / cpu 等）、模型下载源（Hugging Face 官方 / hf-mirror / 自动 / 自定义）、HuggingFace Token、历史生成保留条数，以及「重启引擎」。
 3. **开源声明**：第三方组件、许可证与特别说明（Remotion License、VoiceStudio AGPL-3.0 等）。
@@ -72,6 +73,7 @@ mandong-studio/
 │     ├─ index.mjs         # 本地后端：项目 / 素材 / 代码 / 配音 / 渲染 / 设置
 │     ├─ agent.mjs         # codex exec 封装与事件规整
 │     ├─ voiceStudio.mjs   # 配音引擎托管（启动 VoiceStudio 后端 / 回退 exe）
+│     ├─ voiceRuntime.mjs  # 配音运行环境独立化（复制到漫动数据目录并修正路径）
 │     └─ settings.mjs      # 应用设置读写、~/.codex 配置读取
 ├─ sdk/                    # @mandong/sdk 动效组件库（Remotion 组件）
 ├─ tools/

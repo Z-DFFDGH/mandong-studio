@@ -1,8 +1,19 @@
 // 设置弹窗：AI Agent 的模型与 API、配音引擎（VoiceStudio）设置、开源软件声明
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {api} from '../api';
 import {APP_INFO, DISCLAIMER, THIRD_PARTY_GROUPS} from '../notices';
-import {IconAlert, IconCheck, IconInfo, IconKey, IconRefresh, IconSettings, IconSparkles, IconX} from './Icons';
+import {
+	IconAlert,
+	IconCheck,
+	IconInfo,
+	IconKey,
+	IconLoader,
+	IconRefresh,
+	IconSettings,
+	IconShield,
+	IconSparkles,
+	IconX,
+} from './Icons';
 
 type Tab = 'agent' | 'voice' | 'notice';
 
@@ -127,6 +138,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 	const [nativeError, setNativeError] = useState('');
 	const [restarting, setRestarting] = useState(false);
 
+	// 配音运行环境独立化
+	const [runtime, setRuntime] = useState<any>(null);
+	const [runtimeJob, setRuntimeJob] = useState<any>(null);
+	const [runtimeBusy, setRuntimeBusy] = useState(false);
+	const aliveRef = useRef(true);
+
+	const loadRuntime = useCallback(async () => {
+		try {
+			const r = await api.get('/api/voice/runtime');
+			if (r?.runtime) setRuntime(r.runtime);
+			if (r?.job) setRuntimeJob(r.job);
+		} catch {
+			/* ignore */
+		}
+	}, []);
+
 	const applyAgentData = (d: any) => {
 		const a = d.agent ?? {};
 		setAgent({
@@ -205,7 +232,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 			setHealth(null);
 		}
 		loadNative();
-	}, [loadNative]);
+		loadRuntime();
+	}, [loadNative, loadRuntime]);
+
+	useEffect(() => {
+		aliveRef.current = true;
+		return () => {
+			aliveRef.current = false;
+		};
+	}, []);
 
 	useEffect(() => {
 		if (open) {
@@ -392,6 +427,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 			onToast?.('重启失败：' + (e?.message ?? e), 'error');
 		} finally {
 			setRestarting(false);
+		}
+	};
+
+	// —— 配音运行环境独立化 ——
+	const fmtBytes = (n: number) => {
+		if (!n) return '0 MB';
+		if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB`;
+		return `${Math.round(n / 1048576)} MB`;
+	};
+
+	const startIndependent = async () => {
+		if (runtimeBusy) return;
+		setRuntimeBusy(true);
+		try {
+			const r = await api.post('/api/voice/runtime/independent', {});
+			if (r?.runtime) setRuntime(r.runtime);
+			if (r?.job) setRuntimeJob(r.job);
+			if (r?.already) {
+				onToast?.('配音运行环境已经是独立副本', 'ok');
+				setRuntimeBusy(false);
+				return;
+			}
+			onToast?.('开始复制配音运行环境，请保持软件开着…', 'info');
+			// 轮询复制进度
+			for (let i = 0; i < 7200; i++) {
+				await new Promise((res) => setTimeout(res, 1000));
+				if (!aliveRef.current) return;
+				const st = await api.get('/api/voice/runtime/independent/status');
+				setRuntimeJob(st.job);
+				if (st.runtime) setRuntime(st.runtime);
+				if (st.job?.status === 'copying') continue;
+				if (st.job?.status === 'done') {
+					onToast?.('运行环境已独立，现在卸载 VoiceStudio 也不影响配音了', 'ok');
+					onSaved?.();
+					await loadRuntime();
+					await loadNative();
+					// 引擎在后台自动重启，稍等再刷新健康状态
+					setTimeout(() => {
+						api.health().then(setHealth).catch(() => {});
+					}, 8000);
+				} else if (st.job?.status === 'error') {
+					onToast?.(st.job.error || '复制失败', 'error');
+				}
+				break;
+			}
+		} catch (e: any) {
+			onToast?.(String(e?.message ?? e), 'error');
+		} finally {
+			setRuntimeBusy(false);
 		}
 	};
 
@@ -658,6 +742,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 								</button>
 							</div>
 
+							<h3 className="set-h3">配音运行环境</h3>
+							<div className="set-current">
+								<div className="set-current-title">是否依赖 VoiceStudio</div>
+								<div className="set-kv">
+									<span>当前运行目录</span>
+									<b className="mono">{runtime?.activeProject || '未找到'}</b>
+									<span>独立状态</span>
+									<b style={{color: runtime?.own?.exists ? 'var(--ok)' : undefined}}>
+										{runtime?.own?.exists
+											? '已独立 · 不依赖 VoiceStudio'
+											: runtime?.external?.exists
+												? '使用 VoiceStudio 的运行环境'
+												: '未检测到运行环境'}
+									</b>
+								</div>
+							</div>
+							<p className="settings-desc" style={{marginTop: 10}}>
+								{runtime?.own?.exists
+									? '配音引擎运行在漫动 Studio 自己的数据目录里，卸载或删除 VoiceStudio 都不会影响配音。'
+									: '配音引擎目前复用 VoiceStudio 的 Python 运行环境。只卸载 VoiceStudio 桌面程序通常不影响它，但如果清理了 %APPDATA%\\VoiceStudio 目录，配音会失效。点下面按钮可把整个运行环境复制到漫动自己的数据目录（只读复制，不会改动 VoiceStudio），复制完成后即可放心卸载 VoiceStudio。'}
+							</p>
+							{!runtime?.own?.exists && runtime?.external?.exists && (
+								<>
+									<div className="set-actions" style={{marginTop: 8}}>
+										<span style={{fontSize: 11.5, color: 'var(--text-3)'}}>
+											{runtime?.externalBytes ? `需要约 ${fmtBytes(runtime.externalBytes)} 磁盘空间` : ''}
+										</span>
+										<span style={{flex: 1}} />
+										<button
+											className="btn primary"
+											onClick={startIndependent}
+											disabled={runtimeBusy || runtimeJob?.status === 'copying'}
+										>
+											{runtimeBusy || runtimeJob?.status === 'copying' ? (
+												<IconLoader size={14} />
+											) : (
+												<IconShield size={14} />
+											)}
+											{runtimeBusy || runtimeJob?.status === 'copying'
+												? `复制中 ${runtimeJob?.pct ?? 0}%`
+												: '复制到漫动目录（独立运行）'}
+										</button>
+									</div>
+									{runtimeJob?.status === 'copying' && (
+										<>
+											<div className="progress" style={{marginTop: 10}}>
+												<div style={{width: `${runtimeJob.pct ?? 0}%`}} />
+											</div>
+											<div className="set-hint-line">
+												{runtimeJob.message}
+												{runtimeJob.totalBytes
+													? ` · ${fmtBytes(runtimeJob.copiedBytes ?? 0)} / ${fmtBytes(runtimeJob.totalBytes)}`
+													: ''}
+											</div>
+										</>
+									)}
+									{runtimeJob?.status === 'error' && (
+										<div className="set-hint-line" style={{color: '#ff9aa3'}}>
+											{runtimeJob.error || '复制失败'}
+										</div>
+									)}
+								</>
+							)}
+
 							<h3 className="set-h3">连接设置</h3>
 							<div className="set-grid">
 								<label className="set-field">
@@ -706,7 +854,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 									<input
 										className="input"
 										value={voice.runtimePath}
-										placeholder="%APPDATA%\\VoiceStudio\\runtime\\project"
+										placeholder="留空自动查找；独立化后为漫动数据目录\\runtime\\voicestudio\\project"
 										onChange={(e) => setVoice((v) => ({...v, runtimePath: e.target.value}))}
 									/>
 								</label>
