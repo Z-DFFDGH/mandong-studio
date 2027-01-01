@@ -139,6 +139,9 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 	const [cloneError, setCloneError] = useState('');
 	const [previewing, setPreviewing] = useState<string | null>(null);
 	const [confirmDel, setConfirmDel] = useState<string | null>(null);
+	// 模型许可确认（VoiceStudio 对非商业模型的本地门控）
+	const [licence, setLicence] = useState<any>(null);
+	const [licenceBusy, setLicenceBusy] = useState(false);
 	const audioRef = useRef<HTMLAudioElement | null>(null);
 	const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 	const logRef = useRef<HTMLDivElement>(null);
@@ -363,6 +366,7 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 		try {
 			const r = await api.post(`/api/projects/${projectId}/tts`, lineId ? {line: lineId, force: true} : {});
 			const failed = (r.results ?? []).filter((x: any) => x.error);
+			if (failed.some((x: any) => isLicenceError(x.error))) fetchLicence();
 			setLog(
 				failed.length
 					? `配音完成，但有 ${failed.length} 句失败：\n` + failed.map((x: any) => `${x.id}: ${x.error}`).join('\n')
@@ -374,6 +378,7 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 			onToast?.(failed.length ? `有 ${failed.length} 句配音失败` : '配音已生成', failed.length ? 'error' : 'ok');
 			onChanged?.();
 		} catch (e: any) {
+			if (isLicenceError(e?.message)) fetchLicence();
 			setLog('配音失败：' + (e?.message ?? e));
 			onToast?.('配音失败：' + (e?.message ?? e), 'error');
 		} finally {
@@ -381,6 +386,43 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 			setTtsLine(null);
 		}
 	};
+
+	// —— 模型许可确认：非商业类模型（如 OmniVoice）首次使用需本地接受一次，否则 TTS 403 ——
+	const isLicenceError = (msg: unknown) => /model_licence_required|Licence not accepted/i.test(String(msg ?? ''));
+
+	const fetchLicence = async () => {
+		try {
+			const r = await api.get('/api/voice/licence');
+			setLicence(r?.ok ? r : null);
+		} catch {
+			/* 引擎未就绪时静默，等下次配音报错再查 */
+		}
+	};
+
+	const acceptLicence = async (retry?: () => void) => {
+		if (licenceBusy) return;
+		setLicenceBusy(true);
+		try {
+			const r = await api.post('/api/voice/licence/accept', {repo: licence?.repo_id ?? 'k2-fsa/OmniVoice'});
+			if (r?.ok) {
+				setLicence(r);
+				onToast?.('模型许可已接受，继续配音', 'ok');
+				retry?.();
+			} else {
+				onToast?.(r?.error || '许可接受失败', 'error');
+			}
+		} catch (e: any) {
+			onToast?.('许可接受失败：' + (e?.message ?? e), 'error');
+		} finally {
+			setLicenceBusy(false);
+		}
+	};
+
+	// 本地引擎就绪后主动查一次许可状态，让用户在配音前就看到提示
+	useEffect(() => {
+		if (voiceOk) fetchLicence();
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [voiceOk]);
 
 	const playLine = async (id: string) => {
 		if (playing === id) {
@@ -530,6 +572,33 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 					</button>
 				)}
 			</div>
+
+			{/* 模型许可确认提示：非商业模型首次使用需接受一次许可 */}
+			{licence?.required && !licence?.accepted && (
+				<div
+					style={{
+						border: '1px solid var(--warn)',
+						borderRadius: 10,
+						padding: '10px 12px',
+						margin: '0 0 10px',
+						display: 'flex',
+						gap: 10,
+						alignItems: 'center',
+					}}
+				>
+					<IconAlert size={15} style={{color: 'var(--warn)', flexShrink: 0}} />
+					<div style={{flex: 1, fontSize: 12}}>
+						<b>需要接受模型许可（{licence.repo_id}）</b>
+						<div style={{color: 'var(--text-3)', marginTop: 2}}>
+							该模型采用 {licence.license ?? '非商业许可'}，仅限非商业用途。接受一次后即可正常使用本地配音。
+						</div>
+					</div>
+					<button className="btn primary sm" disabled={licenceBusy} onClick={() => acceptLicence(() => doTts())}>
+						{licenceBusy ? <IconLoader size={13} /> : null}
+						接受许可
+					</button>
+				</div>
+			)}
 
 			{/* 角色管理：可以添加任意多个角色，每个角色单独配一种音色 */}
 			<div className="char-section">

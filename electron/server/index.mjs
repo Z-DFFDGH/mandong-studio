@@ -1198,6 +1198,42 @@ export const startServer = async ({userDataDir, port = 0} = {}) => {
 		}
 	});
 
+	// ================= 模型许可确认（VoiceStudio Model Catalogue 门控） =================
+	// 非商业类模型（如 k2-fsa/OmniVoice）首次使用需本地确认许可，否则 TTS 返回 403
+	// model_licence_required。这里提供查询与接受两条代理（本机回环即管理员）。
+	const licenceRepo = (v) => String(v ?? '').trim().replace(/^\/+|\/+$/g, '');
+
+	app.get('/api/voice/licence', async (req, res) => {
+		try {
+			const repo = licenceRepo(req.query.repo) || 'k2-fsa/OmniVoice';
+			const h = await voiceStudioMod.voiceHealth();
+			if (!h.ok) return res.json({ok: false, error: '配音引擎未就绪'});
+			const enc = repo.split('/').map(encodeURIComponent).join('/');
+			const status = await voiceRequest(`/models/licenses/acceptance/${enc}`);
+			res.json({ok: true, ...status});
+		} catch (e) {
+			res.status(400).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
+	app.post('/api/voice/licence/accept', async (req, res) => {
+		try {
+			const repo = licenceRepo(req.body?.repo) || 'k2-fsa/OmniVoice';
+			const h = await voiceStudioMod.voiceHealth();
+			if (!h.ok) return res.status(503).json({ok: false, error: '配音引擎未就绪，等启动完成后再试'});
+			const enc = repo.split('/').map(encodeURIComponent).join('/');
+			const status = await voiceRequest(`/models/licenses/acceptance/${enc}`);
+			if (!status.required || status.accepted) return res.json({ok: true, ...status});
+			const out = await voiceRequest('/models/licenses/accept', {
+				method: 'POST',
+				body: {repo_id: repo, fingerprint: status.fingerprint, accepted: true},
+			});
+			res.json({ok: true, ...out});
+		} catch (e) {
+			res.status(400).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
 	// 重启由本软件托管的配音引擎（改完计算设备等设置后使用）
 	app.post('/api/voice/restart', async (_req, res) => {
 		try {
