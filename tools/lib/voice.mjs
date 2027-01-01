@@ -178,6 +178,8 @@ const localSynth = async ({text, voice = 'default', speed = 1, instruct, languag
 		method: 'POST',
 		headers: headers(),
 		body: JSON.stringify(body),
+		// CPU 首次推理可能数分钟；10 分钟上限防止极端情况下无限挂起
+		signal: AbortSignal.timeout(10 * 60 * 1000),
 	});
 	if (!res.ok) {
 		const msg = await res.text().catch(() => '');

@@ -1228,6 +1228,24 @@ export const startServer = async ({userDataDir, port = 0} = {}) => {
 				method: 'POST',
 				body: {repo_id: repo, fingerprint: status.fingerprint, accepted: true},
 			});
+			// 接受 OmniVoice 时顺带处理回退 tokenizer：运行时快照缺 audio_tokenizer/，
+			// 加载器会改用 eustlb/higgs-audio-v2-tokenizer（unknown 分类，默认门控），
+			// 不一起接受的话第一次配音会在加载阶段再撞一次 403。
+			if (repo.casefold() === 'k2-fsa/omnivoice') {
+				try {
+					const fb = 'eustlb/higgs-audio-v2-tokenizer';
+					const fbEnc = fb.split('/').map(encodeURIComponent).join('/');
+					const s = await voiceRequest(`/models/licenses/acceptance/${fbEnc}`);
+					if (s.required && !s.accepted) {
+						await voiceRequest('/models/licenses/accept', {
+							method: 'POST',
+							body: {repo_id: fb, fingerprint: s.fingerprint, accepted: true},
+						});
+					}
+				} catch {
+					/* 回退仓不存在或未用到时静默跳过 */
+				}
+			}
 			res.json({ok: true, ...out});
 		} catch (e) {
 			res.status(400).json({ok: false, error: String(e?.message ?? e)});

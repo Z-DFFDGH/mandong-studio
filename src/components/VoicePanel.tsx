@@ -366,7 +366,8 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 		try {
 			const r = await api.post(`/api/projects/${projectId}/tts`, lineId ? {line: lineId, force: true} : {});
 			const failed = (r.results ?? []).filter((x: any) => x.error);
-			if (failed.some((x: any) => isLicenceError(x.error))) fetchLicence();
+			const licFail = failed.find((x: any) => isLicenceError(x.error));
+			if (licFail) fetchLicence(licenceRepoOf(licFail.error));
 			setLog(
 				failed.length
 					? `配音完成，但有 ${failed.length} 句失败：\n` + failed.map((x: any) => `${x.id}: ${x.error}`).join('\n')
@@ -378,7 +379,7 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 			onToast?.(failed.length ? `有 ${failed.length} 句配音失败` : '配音已生成', failed.length ? 'error' : 'ok');
 			onChanged?.();
 		} catch (e: any) {
-			if (isLicenceError(e?.message)) fetchLicence();
+			if (isLicenceError(e?.message)) fetchLicence(licenceRepoOf(e?.message));
 			setLog('配音失败：' + (e?.message ?? e));
 			onToast?.('配音失败：' + (e?.message ?? e), 'error');
 		} finally {
@@ -389,10 +390,14 @@ export const VoicePanel: React.FC<VoiceProps> = ({
 
 	// —— 模型许可确认：非商业类模型（如 OmniVoice）首次使用需本地接受一次，否则 TTS 403 ——
 	const isLicenceError = (msg: unknown) => /model_licence_required|Licence not accepted/i.test(String(msg ?? ''));
+	// 从报错里解析是哪个模型要许可（如 k2-fsa/OmniVoice 或回退 tokenizer）
+	const licenceRepoOf = (msg: unknown) =>
+		String(msg ?? '').match(/Licence not accepted for ([\w.+-]+\/[\w.-]+)/)?.[1] ?? '';
 
-	const fetchLicence = async () => {
+	const fetchLicence = async (repo?: string) => {
 		try {
-			const r = await api.get('/api/voice/licence');
+			const q = repo ? `?repo=${encodeURIComponent(repo)}` : '';
+			const r = await api.get(`/api/voice/licence${q}`);
 			setLicence(r?.ok ? r : null);
 		} catch {
 			/* 引擎未就绪时静默，等下次配音报错再查 */

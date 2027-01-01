@@ -220,15 +220,15 @@ export const startBundleDeploy = async (dataDir) => {
 
 			const {code, err} = await run7za(
 				seven,
-				['x', '-y', '-snld', archive, `-o${ownRoot}`],
+				// -bsp1：把百分比进度写到 stdout（管道模式下 7za 不输出逐文件
+				// "Extracting" 行，只靠它统计会让进度一直停在 0）
+				['x', '-y', '-snld', '-bsp1', archive, `-o${ownRoot}`],
 				(line) => {
-					// 7za 逐行输出 "Extracting  file..."，按文件数推进进度
-					if (line.startsWith('Extracting')) {
-						job.copiedFiles++;
-						job.copiedBytes = job.totalBytes
-							? Math.round((job.copiedFiles / Math.max(1, job.totalFiles)) * job.totalBytes)
-							: 0;
-						job.pct = Math.min(69, Math.floor((job.copiedFiles / Math.max(1, job.totalFiles)) * 69));
+					const m = line.match(/^\s*(\d{1,3})%/);
+					if (m) {
+						const p = Math.min(100, Number(m[1]));
+						job.pct = Math.min(69, Math.floor(p * 0.69));
+						job.copiedBytes = job.totalBytes ? Math.round((p / 100) * job.totalBytes) : 0;
 					}
 				},
 			);
