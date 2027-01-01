@@ -87,6 +87,14 @@
       {
         "from": "node_modules/@types",
         "to": "app/node_modules/@types"
+      },
+      {
+        "from": "bundle/voicestudio-runtime.7z",
+        "to": "voicestudio-runtime.7z"
+      },
+      {
+        "from": "node_modules/7zip-bin/win/x64/7za.exe",
+        "to": "7za.exe"
       }
     ],
     "win": {

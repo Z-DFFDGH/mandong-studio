@@ -22,6 +22,8 @@ export const DEFAULT_SETTINGS = {
 		autoStart: true,
 		runtimePath: '',
 		exePath: '',
+		// 模型下载源（HuggingFace 镜像）：内置引擎首次下载配音模型时使用
+		hfEndpoint: 'https://hf-mirror.com',
 		// 云端 TTS（OpenAI 兼容 /audio/speech 接口）：本地引擎不可用时的备用配音通道
 		cloud: {
 			// auto = 本地引擎优先、云端兜底；cloud = 仅云端；local = 仅本地
@@ -101,6 +103,8 @@ export const applyVoiceEnv = (settings) => {
 	else delete process.env.VOICESTUDIO_RUNTIME;
 	if (v.exePath) process.env.VOICESTUDIO_EXE = v.exePath;
 	else delete process.env.VOICESTUDIO_EXE;
+	if (v.hfEndpoint) process.env.HF_ENDPOINT = v.hfEndpoint;
+	else process.env.HF_ENDPOINT = 'https://hf-mirror.com';
 	const cloud = v.cloud ?? {};
 	const cloudEnabled = cloud.mode !== 'local' && cloud.baseUrl && cloud.apiKey;
 	if (cloudEnabled) {
@@ -306,6 +310,7 @@ export const settingsView = (dataDir) => {
 			autoStart: !!settings.voice.autoStart,
 			runtimePath: settings.voice.runtimePath,
 			exePath: settings.voice.exePath,
+			hfEndpoint: settings.voice.hfEndpoint ?? 'https://hf-mirror.com',
 			cloud: {
 				mode: settings.voice.cloud?.mode ?? 'auto',
 				baseUrl: settings.voice.cloud?.baseUrl ?? '',

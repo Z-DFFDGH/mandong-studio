@@ -59,6 +59,7 @@ export const startServer = async ({userDataDir, port = 0} = {}) => {
 		voiceStudioMod,
 		settingsMod,
 		voiceRuntimeMod,
+		voiceBundleMod,
 	] = await Promise.all([
 		load('scaffold.mjs'),
 		load('analyze.mjs'),
@@ -71,6 +72,7 @@ export const startServer = async ({userDataDir, port = 0} = {}) => {
 		import('./voiceStudio.mjs'),
 		import('./settings.mjs'),
 		import('./voiceRuntime.mjs'),
+		import('./voiceBundle.mjs'),
 	]);
 
 	const app = express();
@@ -841,6 +843,53 @@ export const startServer = async ({userDataDir, port = 0} = {}) => {
 		}
 	});
 
+	// ================= 内置配音运行时（随包分发，首启部署） =================
+	app.get('/api/voice/bundle', async (_req, res) => {
+		try {
+			res.json({
+				ok: true,
+				bundle: voiceBundleMod.bundleStatus(dataDir),
+				job: voiceBundleMod.bundleDeployJob(),
+				runtime: await runtimeSnapshot(),
+			});
+		} catch (e) {
+			res.status(500).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
+	app.post('/api/voice/bundle/deploy', async (_req, res) => {
+		try {
+			const j = await voiceBundleMod.startBundleDeploy(dataDir);
+			if (j.status === 'error') return res.status(400).json({ok: false, error: j.error});
+			// 部署完成后：把运行目录写入设置并自动拉起引擎
+			(async () => {
+				for (let i = 0; i < 7200; i++) {
+					await sleep(1000);
+					const cur = voiceBundleMod.bundleDeployJob();
+					if (cur.status === 'extracting' || cur.status === 'patching') continue;
+					if (cur.status === 'done') {
+						try {
+							appSettings = settingsMod.saveSettings(dataDir, {
+								voice: {runtimePath: voiceRuntimeMod.ownProjectDir(dataDir)},
+							});
+							settingsMod.applyVoiceEnv(appSettings);
+							if (appSettings.voice.autoStart !== false) {
+								const r = await voiceStudioMod.ensureVoiceEngine();
+								if (r.ok) console.log(`[mandong] 内置配音引擎已就绪 ${r.url}`);
+							}
+						} catch (e) {
+							console.warn('[mandong] 部署后启动配音引擎失败:', e?.message ?? e);
+						}
+					}
+					break;
+				}
+			})().catch(() => {});
+			res.json({ok: true, job: j, bundle: voiceBundleMod.bundleStatus(dataDir)});
+		} catch (e) {
+			res.status(500).json({ok: false, error: String(e?.message ?? e)});
+		}
+	});
+
 	app.post('/api/voice/start', async (_req, res) => {
 		try {
 			const r = await voiceStudioMod.ensureVoiceEngine();
@@ -895,7 +944,7 @@ export const startServer = async ({userDataDir, port = 0} = {}) => {
 			if (a.clearApiKey === true) patch.agent.apiKey = '';
 
 			const v = body.voice ?? {};
-			for (const k of ['url', 'runtimePath', 'exePath']) {
+			for (const k of ['url', 'runtimePath', 'exePath', 'hfEndpoint']) {
 				if (typeof v[k] === 'string') patch.voice[k] = v[k];
 			}
 			if (typeof v.apiKey === 'string' && v.apiKey.trim()) patch.voice.apiKey = v.apiKey.trim();

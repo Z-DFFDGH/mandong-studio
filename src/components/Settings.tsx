@@ -34,6 +34,7 @@ interface VoiceForm {
 	autoStart: boolean;
 	runtimePath: string;
 	exePath: string;
+	hfEndpoint: string;
 	cloudMode: 'auto' | 'cloud' | 'local';
 	cloudBaseUrl: string;
 	cloudApiKey: string;
@@ -131,6 +132,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 		autoStart: true,
 		runtimePath: '',
 		exePath: '',
+		hfEndpoint: 'https://hf-mirror.com',
 		cloudMode: 'auto',
 		cloudBaseUrl: 'https://api.siliconflow.cn/v1',
 		cloudApiKey: '',
@@ -161,6 +163,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 	const [runtime, setRuntime] = useState<any>(null);
 	const [runtimeJob, setRuntimeJob] = useState<any>(null);
 	const [runtimeBusy, setRuntimeBusy] = useState(false);
+	// 内置配音运行时（随包分发，首启部署）
+	const [bundle, setBundle] = useState<any>(null);
+	const [bundleJob, setBundleJob] = useState<any>(null);
+	const [bundleBusy, setBundleBusy] = useState(false);
 	const aliveRef = useRef(true);
 
 	const loadRuntime = useCallback(async () => {
@@ -168,6 +174,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 			const r = await api.get('/api/voice/runtime');
 			if (r?.runtime) setRuntime(r.runtime);
 			if (r?.job) setRuntimeJob(r.job);
+		} catch {
+			/* ignore */
+		}
+		try {
+			const b = await api.get('/api/voice/bundle');
+			if (b?.bundle) setBundle(b.bundle);
+			if (b?.job) setBundleJob(b.job);
 		} catch {
 			/* ignore */
 		}
@@ -196,6 +209,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 			autoStart: v.autoStart !== false,
 			runtimePath: v.runtimePath || '',
 			exePath: v.exePath || '',
+			hfEndpoint: v.hfEndpoint || 'https://hf-mirror.com',
 			cloudMode: ['auto', 'cloud', 'local'].includes(c.mode) ? c.mode : 'auto',
 			cloudBaseUrl: c.baseUrl || 'https://api.siliconflow.cn/v1',
 			cloudApiKey: '',
@@ -388,6 +402,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 					autoStart: voice.autoStart,
 					runtimePath: voice.runtimePath.trim(),
 					exePath: voice.exePath.trim(),
+					hfEndpoint: voice.hfEndpoint.trim(),
 					cloud,
 				},
 			};
@@ -540,6 +555,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 			onToast?.(String(e?.message ?? e), 'error');
 		} finally {
 			setRuntimeBusy(false);
+		}
+	};
+
+	// 部署随包内置的配音运行时（开箱即用，无需安装 VoiceStudio）
+	const startBundleDeploy = async () => {
+		if (bundleBusy) return;
+		setBundleBusy(true);
+		try {
+			const r = await api.post('/api/voice/bundle/deploy', {});
+			if (r?.job) setBundleJob(r.job);
+			if (r?.bundle) setBundle(r.bundle);
+			if (r?.job?.status === 'done') {
+				onToast?.('内置配音引擎已就绪', 'ok');
+				setBundleBusy(false);
+				return;
+			}
+			onToast?.('正在部署内置配音引擎，请保持软件开着…', 'info');
+			for (let i = 0; i < 7200; i++) {
+				await new Promise((res) => setTimeout(res, 1000));
+				if (!aliveRef.current) return;
+				const st = await api.get('/api/voice/bundle');
+				setBundleJob(st.job);
+				if (st.bundle) setBundle(st.bundle);
+				if (st.job?.status === 'extracting' || st.job?.status === 'patching') continue;
+				if (st.job?.status === 'done') {
+					onToast?.('内置配音引擎部署完成，正在启动…', 'ok');
+					onSaved?.();
+					await loadRuntime();
+					setTimeout(() => {
+						api.health().then(setHealth).catch(() => {});
+					}, 12000);
+				} else if (st.job?.status === 'error') {
+					onToast?.(st.job.error || '部署失败', 'error');
+				}
+				break;
+			}
+		} catch (e: any) {
+			onToast?.(String(e?.message ?? e), 'error');
+		} finally {
+			setBundleBusy(false);
 		}
 	};
 
@@ -870,6 +925,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 								</>
 							)}
 
+							{bundle?.available && !runtime?.own?.exists && (
+								<div className="set-current" style={{marginTop: 10}}>
+									<div className="set-current-title">随包内置配音引擎</div>
+									<div className="set-kv">
+										<span>内置运行时</span>
+										<b style={{color: 'var(--ok)'}}>已随软件安装</b>
+										<span>部署状态</span>
+										<b style={{color: bundle?.deployed ? 'var(--ok)' : undefined}}>
+											{bundle?.deployed ? '已部署 · 配音引擎就绪' : '未部署'}
+										</b>
+									</div>
+									{!bundle?.deployed && (
+										<>
+											<p className="settings-desc" style={{marginTop: 8}}>
+												无需安装 VoiceStudio，一键把随软件内置的配音运行时部署到漫动数据目录（首次约需几分钟，占用约 4GB 磁盘空间）。配音模型在首次配音时自动从镜像源下载（约 2.4GB）。
+											</p>
+											<div className="set-actions" style={{marginTop: 8}}>
+												<span style={{flex: 1}} />
+												<button
+													className="btn primary"
+													onClick={startBundleDeploy}
+													disabled={bundleBusy || bundleJob?.status === 'extracting' || bundleJob?.status === 'patching'}
+												>
+													{bundleBusy || bundleJob?.status === 'extracting' || bundleJob?.status === 'patching' ? (
+														<IconLoader size={14} />
+													) : (
+														<IconShield size={14} />
+													)}
+													{bundleJob?.status === 'extracting' || bundleJob?.status === 'patching'
+														? `部署中 ${bundleJob?.pct ?? 0}%`
+														: '部署内置配音引擎'}
+												</button>
+											</div>
+											{(bundleJob?.status === 'extracting' || bundleJob?.status === 'patching') && (
+												<>
+													<div className="progress" style={{marginTop: 10}}>
+														<div style={{width: `${bundleJob.pct ?? 0}%`}} />
+													</div>
+													<div className="set-hint-line">
+														{bundleJob.message}
+														{bundleJob.totalBytes
+															? ` · ${fmtBytes(bundleJob.copiedBytes ?? 0)} / ${fmtBytes(bundleJob.totalBytes)}`
+															: ''}
+													</div>
+												</>
+											)}
+											{bundleJob?.status === 'error' && (
+												<div className="set-hint-line" style={{color: '#ff9aa3'}}>
+													{bundleJob.error || '部署失败'}
+												</div>
+											)}
+										</>
+									)}
+								</div>
+							)}
+
 							<h3 className="set-h3">连接设置</h3>
 							<div className="set-grid">
 								<label className="set-field">
@@ -929,6 +1040,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({open, onClose, onTo
 										value={voice.exePath}
 										placeholder="可选：回退用桌面程序"
 										onChange={(e) => setVoice((v) => ({...v, exePath: e.target.value}))}
+									/>
+								</label>
+								<label className="set-field">
+									<span>配音模型下载源（HuggingFace 镜像）</span>
+									<input
+										className="input"
+										value={voice.hfEndpoint}
+										placeholder="https://hf-mirror.com"
+										onChange={(e) => setVoice((v) => ({...v, hfEndpoint: e.target.value}))}
 									/>
 								</label>
 							</div>

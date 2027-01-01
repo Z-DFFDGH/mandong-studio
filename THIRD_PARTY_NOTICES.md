@@ -45,8 +45,9 @@
 **关于 VoiceStudio 的许可（AGPL-3.0）**：
 
 - VoiceStudio 以 **GNU Affero General Public License v3** 开源。
-- 漫动 Studio **没有把 VoiceStudio 的代码或程序打包进安装包**，而是在运行时启动并调用你本机已安装的 VoiceStudio 本地服务（默认 `http://127.0.0.1:3900`），两者是相互独立的程序，通过本地 HTTP 接口通信。
-- 如果你要分发包含 VoiceStudio 本体的产品，或修改 VoiceStudio 的代码对外提供服务，需要遵守 AGPL-3.0 的义务（开源修改、提供对应源码等），或联系 VoiceStudio 作者获取商业授权（见其项目页）。
+- 本定制版漫动 Studio **已将 VoiceStudio 后端（Python 运行环境 + `omnivoice` 引擎，不含模型权重）随安装包内置分发**（位于安装目录 `resources/voicestudio-runtime.7z`，首次使用时解压部署到本机数据目录）。依据 AGPL-3.0 的传染性要求，**分发本软件即视为以 AGPL-3.0 提供漫动 Studio 自身的全部源码**，任何取得本软件的人均可按 AGPL-3.0 获取、修改与再分发。
+- VoiceStudio 的官方商业授权（可免除 AGPL 义务闭源使用）可联系其作者获取（见其项目页）。
+- **配音模型权重不在本安装包内**：默认 OmniVoice 权重首次合成时从用户配置的镜像源（默认 hf-mirror.com）下载，其许可以模型发布页为准（默认权重为 CC-BY-NC，仅限非商业用途）；商业分发需自行替换为可商用模型。
 
 ## 五、AI 模型调用
 
